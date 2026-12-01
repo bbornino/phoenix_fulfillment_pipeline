@@ -7,6 +7,10 @@ defmodule FulfillmentPipelineWeb.OrderLive do
 
   @filter_keys ~w(search status sort dir page)
 
+  # ---- Page load ----
+
+  # Runs when the page opens. Subscribes to order broadcasts (PubSub) once the
+  # WebSocket is connected; that subscription is what feeds handle_info below.
   @impl true
   def mount(_params, _session, socket) do
     if connected?(socket) do
@@ -16,6 +20,8 @@ defmodule FulfillmentPipelineWeb.OrderLive do
     {:ok, assign(socket, statuses: Fulfillment.order_statuses())}
   end
 
+  # Runs after mount and on every URL change (search, filter, sort, page).
+  # The URL holds the filters, so this is where the orders get loaded.
   @impl true
   def handle_params(params, _uri, socket) do
     filters = Map.take(params, @filter_keys)
@@ -30,6 +36,13 @@ defmodule FulfillmentPipelineWeb.OrderLive do
      )}
   end
 
+  # ---- Messages from other processes (handle_info) ----
+  #
+  # These come from the server side, not from a click in this browser. Changing
+  # the assigns makes LiveView re-render and push the difference to the page.
+
+  # An order's GenServer changed its status: swap in the new copy of that order.
+  # Orders not on this page are ignored, and the list is not re-sorted.
   @impl true
   def handle_info({:order_updated, updated_order}, socket) do
     orders =
@@ -40,6 +53,7 @@ defmodule FulfillmentPipelineWeb.OrderLive do
     {:noreply, assign(socket, orders: orders)}
   end
 
+  # Claude finished analyzing an order: show the analysis on that order.
   @impl true
   def handle_info({:exception_analyzed, order_id, analysis}, socket) do
     orders =
@@ -54,18 +68,27 @@ defmodule FulfillmentPipelineWeb.OrderLive do
     {:noreply, assign(socket, orders: orders)}
   end
 
+  # ---- User actions in this browser (handle_event) ----
+  #
+  # The first argument matches the phx-click / phx-change name in the template.
+
+  # Asks the order's GenServer to move to the next status. Nothing is assigned
+  # here; the result comes back as an :order_updated message.
   @impl true
   def handle_event("advance", %{"id" => id}, socket) do
     Server.advance(String.to_integer(id))
     {:noreply, socket}
   end
 
+  # Same round trip as "advance", but puts the order into exception status.
   @impl true
   def handle_event("trigger_exception", %{"id" => id}, socket) do
     Server.trigger_exception(String.to_integer(id))
     {:noreply, socket}
   end
 
+  # Runs the Claude call in a background Task so the page stays responsive.
+  # The result comes back as an :exception_analyzed message.
   @impl true
   def handle_event("analyze_exception", %{"id" => id}, socket) do
     order_id = String.to_integer(id)
@@ -88,6 +111,8 @@ defmodule FulfillmentPipelineWeb.OrderLive do
     {:noreply, assign(socket, orders: orders)}
   end
 
+  # Search box or status dropdown changed: put the new filters in the URL and go
+  # back to page 1. The URL change triggers handle_params, which reloads.
   @impl true
   def handle_event("filter", params, socket) do
     filters =
@@ -98,6 +123,9 @@ defmodule FulfillmentPipelineWeb.OrderLive do
     {:noreply, push_patch(socket, to: pipeline_path(filters))}
   end
 
+  # ---- Rendering and URL helpers ----
+
+  # Clickable column header with an up/down arrow when that column is sorted.
   attr :field, :string, required: true
   attr :label, :string, required: true
   attr :filters, :map, required: true
@@ -134,6 +162,7 @@ defmodule FulfillmentPipelineWeb.OrderLive do
 
   defp page_link(filters, page_number), do: pipeline_path(Map.put(filters, "page", page_number))
 
+  # Builds the /pipeline URL, leaving out empty filters.
   defp pipeline_path(filters) do
     query = Map.reject(filters, fn {_key, value} -> value in [nil, ""] end)
 

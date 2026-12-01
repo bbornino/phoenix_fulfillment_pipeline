@@ -61,8 +61,8 @@ and restarts the process automatically, reloading order state from the database.
 This is verified in the test suite via `Process.exit(pid, :kill)`.
 
 ### Claude AI Exception Analysis
-When an order enters exception state, an `ExceptionAnalyzer` module runs as a
-supervised Task. It builds a rich prompt from order details, line items, and
+When a user clicks **Analyze** on an order in exception state, an `ExceptionAnalyzer`
+module runs as a supervised Task. It builds a rich prompt from order details, line items, and
 inventory context, then calls the Claude API. Results are saved to the database
 and broadcast via PubSub to update the LiveView dashboard in real time.
 
@@ -78,12 +78,12 @@ Core entity. Tracks an order from placement through fulfillment.
 
 Key fields:
 - `order_number` — unique string, convention `ORD-YYYY-NNNN`. In production would be auto-generated.
-- `status` — state machine: `received → picking → packing → shipping → delivered`, any stage `→ exception`
+- `status` — state machine: `received → picking → packing → shipping → delivered`, any stage before `delivered` `→ exception`
 - `priority` — `standard`, `expedited`, `overnight`. Drives SLA and carrier selection.
 - `customer_email` — validated against `~r/^[^\s]+@[^\s]+\.[^\s]+$/`. In production: MX verification or transactional email provider validation.
 - `carrier_id` — FK to carriers, set when order reaches `shipping` status
 - `tracking_number` — populated at shipping. No uniqueness constraint — carriers reuse numbers.
-- `exception_analysis` — text field populated by Claude AI when an order hits exception state
+- `exception_analysis` — text field populated by Claude AI when a user analyzes an order in exception state
 - `exception_raised_at` — timestamp set when exception is triggered, used to calculate exception duration for Claude analysis
 
 Status transition enforcement is handled at the GenServer layer, not the database layer.
@@ -167,12 +167,25 @@ mix ecto.create
 mix ecto.migrate
 ```
 
-### Environment Variables
-Create a `run_server.bat` file in the project root (already in `.gitignore`):
+### Anthropic API key
+Exception analysis reads the key from the `ANTHROPIC_API_KEY` environment variable.
+It must be set in the same shell that starts the server. The app does not load `.env` files.
+
+**Windows:** create a `run_server.bat` file in the project root (already in `.gitignore`).
+Use no quotes and no spaces around the `=`:
 ```bat
 set ANTHROPIC_API_KEY=your_anthropic_api_key_here
 iex.bat -S mix phx.server
 ```
+
+**macOS / Linux:**
+```bash
+export ANTHROPIC_API_KEY=your_anthropic_api_key_here
+iex -S mix phx.server
+```
+
+Never commit the key. Without it, the rest of the app still works, but clicking **Analyze**
+logs an error and the button stays on "Analyzing...".
 
 ### Seed with sample data
 ```bash
@@ -180,8 +193,9 @@ mix run priv/repo/seeds.exs
 ```
 
 ### Start the server
+On Windows (on macOS / Linux, use the command from the API key section):
 ```bat
-run_server.bat
+.\run_server.bat
 ```
 
 **Key URLs:**
@@ -212,7 +226,6 @@ Test suite covers:
 - Status transitions not enforced at the database level (GenServer layer only)
 - Email validation is format-only; MX verification not implemented
 - SKUs are denormalized strings; a normalized products/catalog table is planned
-- No pagination on the pipeline dashboard (orders list has pagination)
 - Claude exception analysis runs synchronously in a Task; a queue-based approach would be more robust at scale
 - `quantity_available` is a virtual field not persisted to the database
 
