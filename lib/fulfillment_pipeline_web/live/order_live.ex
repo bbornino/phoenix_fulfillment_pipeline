@@ -17,7 +17,12 @@ defmodule FulfillmentPipelineWeb.OrderLive do
       Phoenix.PubSub.subscribe(FulfillmentPipeline.PubSub, "orders")
     end
 
-    {:ok, assign(socket, statuses: Fulfillment.order_statuses())}
+    {:ok,
+     assign(socket,
+       statuses: Fulfillment.order_statuses(),
+       # Orders this tab clicked Analyze on and is still waiting for
+       pending_analysis_ids: MapSet.new()
+     )}
   end
 
   # Runs after mount and on every URL change (search, filter, sort, page).
@@ -32,6 +37,7 @@ defmodule FulfillmentPipelineWeb.OrderLive do
        orders: page.entries,
        page: page,
        filters: filters,
+       open_analysis_id: nil,
        filter_form: to_form(Map.take(filters, ~w(search status)))
      )}
   end
@@ -53,7 +59,8 @@ defmodule FulfillmentPipelineWeb.OrderLive do
     {:noreply, assign(socket, orders: orders)}
   end
 
-  # Claude finished analyzing an order: show the analysis on that order.
+  # Claude finished analyzing an order: put the analysis on that order. If this
+  # tab asked for it, open the modal too, unless one is already open.
   @impl true
   def handle_info({:exception_analyzed, order_id, analysis}, socket) do
     orders =
@@ -65,7 +72,16 @@ defmodule FulfillmentPipelineWeb.OrderLive do
         end
       end)
 
-    {:noreply, assign(socket, orders: orders)}
+    pending_ids = socket.assigns.pending_analysis_ids
+    open_id = socket.assigns.open_analysis_id
+    should_open = order_id in pending_ids and is_nil(open_id)
+
+    {:noreply,
+     assign(socket,
+       orders: orders,
+       pending_analysis_ids: MapSet.delete(pending_ids, order_id),
+       open_analysis_id: if(should_open, do: order_id, else: open_id)
+     )}
   end
 
   # ---- User actions in this browser (handle_event) ----
@@ -108,7 +124,21 @@ defmodule FulfillmentPipelineWeb.OrderLive do
       ExceptionAnalyzer.analyze(order_id)
     end)
 
-    {:noreply, assign(socket, orders: orders)}
+    {:noreply,
+     socket
+     |> assign(orders: orders)
+     |> update(:pending_analysis_ids, &MapSet.put(&1, order_id))}
+  end
+
+  # Opens and closes the analysis modal.
+  @impl true
+  def handle_event("view_analysis", %{"id" => id}, socket) do
+    {:noreply, assign(socket, open_analysis_id: String.to_integer(id))}
+  end
+
+  @impl true
+  def handle_event("close_analysis", _params, socket) do
+    {:noreply, assign(socket, open_analysis_id: nil)}
   end
 
   # Search box or status dropdown changed: put the new filters in the URL and go
@@ -144,6 +174,58 @@ defmodule FulfillmentPipelineWeb.OrderLive do
       <.icon :if={@dir == "desc"} name="hero-arrow-down" class="size-3" />
     </.link>
     """
+  end
+
+  # Full-screen overlay; only the analysis text scrolls. Closes with the X, Esc,
+  # or a click outside the panel.
+  attr :order, :map, required: true
+
+  defp analysis_modal(assigns) do
+    ~H"""
+    <div
+      id="analysis-modal"
+      class="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4"
+      phx-window-keydown="close_analysis"
+      phx-key="Escape"
+    >
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="analysis-modal-title"
+        phx-click-away="close_analysis"
+        class="w-full max-w-4xl rounded-lg bg-base-100 shadow-xl"
+      >
+        <.focus_wrap id="analysis-modal-panel" class="flex max-h-[85vh] flex-col">
+          <div class="flex items-center justify-between border-b border-base-300 px-6 py-4">
+            <h2 id="analysis-modal-title" class="font-semibold text-red-500">
+              Exception Analysis — {@order.order_number}
+            </h2>
+            <button
+              id="close-analysis"
+              type="button"
+              phx-click="close_analysis"
+              aria-label="Close"
+              class="cursor-pointer rounded p-1 transition-colors hover:bg-base-200"
+            >
+              <.icon name="hero-x-mark" class="size-5" />
+            </button>
+          </div>
+          <div class="overflow-y-auto overscroll-contain px-6 py-4 text-sm" tabindex="0">
+            <span id="analysis-text" class="whitespace-pre-wrap">{@order.exception_analysis}</span>
+          </div>
+        </.focus_wrap>
+      </div>
+    </div>
+    """
+  end
+
+  # The order whose analysis is open, or nil.
+  defp open_analysis_order(orders, open_id) do
+    Enum.find(orders, &(&1.id == open_id and has_analysis?(&1)))
+  end
+
+  defp has_analysis?(order) do
+    order.status == "exception" and order.exception_analysis not in [nil, "", "Analyzing..."]
   end
 
   defp sort_dir(%{"sort" => field, "dir" => dir}, field), do: dir
