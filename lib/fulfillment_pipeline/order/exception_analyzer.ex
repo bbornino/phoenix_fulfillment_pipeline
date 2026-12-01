@@ -4,6 +4,8 @@ defmodule FulfillmentPipeline.Order.ExceptionAnalyzer do
   Provides root cause analysis, resolution options, and customer notification drafts.
   """
 
+  require Logger
+
   alias FulfillmentPipeline.Fulfillment
   alias FulfillmentPipeline.Inventory
   alias FulfillmentPipeline.OrderItems
@@ -16,6 +18,7 @@ defmodule FulfillmentPipeline.Order.ExceptionAnalyzer do
     prompt = build_prompt(order, order_items, inventory)
 
     client = Anthropix.init(api_key())
+    started_at = System.monotonic_time(:millisecond)
 
     case Anthropix.chat(client,
            model: "claude-sonnet-4-6",
@@ -23,6 +26,7 @@ defmodule FulfillmentPipeline.Order.ExceptionAnalyzer do
            messages: [%{role: "user", content: prompt}]
          ) do
       {:ok, response} ->
+        log_usage(order, response, System.monotonic_time(:millisecond) - started_at)
         analysis = extract_text(response)
         Fulfillment.update_order(order, %{exception_analysis: analysis})
 
@@ -99,7 +103,18 @@ defmodule FulfillmentPipeline.Order.ExceptionAnalyzer do
     4. PATTERN RISK: Is this likely an isolated incident or part of a larger pattern?
 
     Be concise and specific. Focus on actionable recommendations.
+    Keep the entire response, all four sections together, under 250 words.
     """
+  end
+
+  # A stop_reason of "max_tokens" means the analysis was cut off.
+  defp log_usage(order, response, duration_ms) do
+    Logger.info(
+      "Claude analysis for #{order.order_number}: #{duration_ms}ms, " <>
+        "input_tokens=#{response["usage"]["input_tokens"]}, " <>
+        "output_tokens=#{response["usage"]["output_tokens"]}, " <>
+        "stop_reason=#{response["stop_reason"]}"
+    )
   end
 
   defp extract_text(response) do
