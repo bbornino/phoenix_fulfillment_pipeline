@@ -140,6 +140,9 @@ defmodule FulfillmentPipelineWeb.OrderLive do
     if query == %{}, do: ~p"/pipeline", else: ~p"/pipeline?#{query}"
   end
 
+  # Advance and Exception do nothing for these statuses, so their buttons are hidden.
+  defp in_progress?(order), do: order.status not in ~w(delivered exception)
+
   defp status_color("received"), do: "#888"
   defp status_color("picking"), do: "#f59e0b"
   defp status_color("packing"), do: "#f59e0b"

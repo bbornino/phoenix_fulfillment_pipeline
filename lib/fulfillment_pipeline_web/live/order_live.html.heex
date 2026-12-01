@@ -77,11 +77,15 @@
         <% end %>
       </td>
       <td class="w-0 font-semibold">
-        <div class="flex gap-4">
-          <.button phx-click="advance" phx-value-id={order.id}>
+        <div :if={in_progress?(order)} class="flex gap-4">
+          <.button id={"advance-#{order.id}"} phx-click="advance" phx-value-id={order.id}>
             Advance
           </.button>
-          <.button phx-click="trigger_exception" phx-value-id={order.id}>
+          <.button
+            id={"exception-#{order.id}"}
+            phx-click="trigger_exception"
+            phx-value-id={order.id}
+          >
             Exception
           </.button>
         </div>

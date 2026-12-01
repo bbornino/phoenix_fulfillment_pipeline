@@ -42,6 +42,39 @@ defmodule FulfillmentPipelineWeb.OrderLiveTest do
     assert updated_order.status == "exception"
   end
 
+  describe "row buttons" do
+    for status <- ~w(received picking packing shipping) do
+      test "are shown for #{status} orders", %{conn: conn} do
+        order = order_fixture(%{status: unquote(status)})
+        {:ok, view, _html} = live(conn, ~p"/pipeline")
+
+        assert has_element?(view, "#advance-#{order.id}")
+        assert has_element?(view, "#exception-#{order.id}")
+      end
+    end
+
+    for status <- ~w(delivered exception) do
+      test "are hidden for #{status} orders", %{conn: conn} do
+        order = order_fixture(%{status: unquote(status)})
+        {:ok, view, _html} = live(conn, ~p"/pipeline")
+
+        assert has_element?(view, "#order-row-#{order.id}")
+        refute has_element?(view, "#advance-#{order.id}")
+        refute has_element?(view, "#exception-#{order.id}")
+      end
+    end
+
+    test "disappear once the order becomes an exception", %{conn: conn, order: order} do
+      {:ok, view, _html} = live(conn, ~p"/pipeline")
+      assert has_element?(view, "#exception-#{order.id}")
+
+      send(view.pid, {:order_updated, %{order | status: "exception"}})
+
+      refute has_element?(view, "#exception-#{order.id}")
+      refute has_element?(view, "#advance-#{order.id}")
+    end
+  end
+
   test "dashboard shows status colors", %{conn: conn, order: _order} do
     {:ok, _view, html} = live(conn, ~p"/pipeline")
     assert html =~ "received"
